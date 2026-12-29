@@ -1,0 +1,788 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YOLO Waste Detection</title>
+
+    <!-- ONNX Runtime Web -->
+    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: Arial, sans-serif;
+            background: #f2f4f7;
+            margin: 0;
+            padding: 16px;
+            color: #222;
+        }
+
+        .container {
+            max-width: 600px;
+            margin: auto;
+            background: white;
+            padding: 20px;
+            border-radius: 12px;
+        }
+
+        h2 {
+            margin-top: 0;
+            text-align: center;
+        }
+
+        .subtitle {
+            text-align: center;
+            color: #666;
+        }
+
+        .camera-area {
+            position: relative;
+            width: 100%;
+            aspect-ratio: 4 / 3;
+            background: black;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+
+        video, canvas {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            left: 0;
+            top: 0;
+            object-fit: contain;
+        }
+
+        /* VIDEO KAMERA DITAMPILKAN */
+        video {
+            display: block;
+            z-index: 1;
+        }
+
+        /* CANVAS UNTUK KOTAK DETEKSI */
+        canvas {
+            z-index: 2;
+        }
+
+        .buttons {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 15px;
+        }
+
+        button {
+            flex: 1;
+            min-width: 110px;
+            padding: 12px;
+            border: none;
+            border-radius: 8px;
+            color: white;
+            font-size: 14px;
+            cursor: pointer;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .load {
+            background: #555;
+        }
+
+        .start {
+            background: #1677ff;
+        }
+
+        .stop {
+            background: #dc3545;
+        }
+
+        .status {
+            margin-top: 15px;
+            padding: 12px;
+            background: #f1f3f5;
+            border-radius: 8px;
+            font-size: 14px;
+            line-height: 1.6;
+        }
+
+        .results {
+            margin-top: 15px;
+        }
+
+        .result-item {
+            padding: 10px;
+            border-bottom: 1px solid #eee;
+            font-size: 14px;
+        }
+    </style>
+</head>
+
+<body>
+
+<div class="container">
+
+    <h2>YOLO Waste Detection</h2>
+
+    <p class="subtitle">
+        Deteksi Sampah Kemasan Minuman
+    </p>
+
+    <div class="camera-area">
+        <video id="camera" autoplay playsinline muted></video>
+        <canvas id="output"></canvas>
+    </div>
+
+    <div class="buttons">
+
+        <button class="load" id="loadBtn" onclick="loadModel()">
+            Muat Model
+        </button>
+
+        <button class="start" id="startBtn" onclick="startCamera()" disabled>
+            Mulai Deteksi
+        </button>
+
+        <button class="stop" id="stopBtn" onclick="stopCamera()" disabled>
+            Hentikan
+        </button>
+
+    </div>
+
+    <div class="status" id="status">
+        Status: Model belum dimuat
+    </div>
+
+    <div class="results">
+        <h3>Hasil Deteksi</h3>
+        <div id="results">
+            Belum ada objek terdeteksi.
+        </div>
+    </div>
+
+</div>
+
+<script>
+
+// ========================================
+// KONFIGURASI MODEL
+// ========================================
+
+const MODEL_PATH = "best_v2.onnx";
+
+const INPUT_SIZE = 640;
+
+const CONFIDENCE_THRESHOLD = 0.40;
+
+const IOU_THRESHOLD = 0.45;
+
+const CLASS_NAMES = [
+    "botol_kaca",
+    "botol_kaleng",
+    "botol_plastik",
+    "cup",
+    "kotak_minuman"
+];
+
+// ========================================
+// ELEMEN HTML
+// ========================================
+
+const video = document.getElementById("camera");
+
+const canvas = document.getElementById("output");
+
+const ctx = canvas.getContext("2d");
+
+const statusText = document.getElementById("status");
+
+const resultsDiv = document.getElementById("results");
+
+const loadBtn = document.getElementById("loadBtn");
+
+const startBtn = document.getElementById("startBtn");
+
+const stopBtn = document.getElementById("stopBtn");
+
+// ========================================
+// VARIABEL PROGRAM
+// ========================================
+
+let session = null;
+
+let cameraStream = null;
+
+let detecting = false;
+
+let busy = false;
+
+let animationId = null;
+
+const inputCanvas = document.createElement("canvas");
+
+inputCanvas.width = INPUT_SIZE;
+
+inputCanvas.height = INPUT_SIZE;
+
+const inputCtx = inputCanvas.getContext("2d", {
+    willReadFrequently: true
+});
+
+// ========================================
+// MEMUAT MODEL ONNX
+// ========================================
+
+async function loadModel() {
+
+    try {
+
+        loadBtn.disabled = true;
+
+        statusText.textContent =
+            "Status: Sedang memuat model ONNX...";
+
+        ort.env.wasm.wasmPaths =
+            "https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/";
+
+        ort.env.wasm.numThreads = 1;
+
+        session = await ort.InferenceSession.create(
+            MODEL_PATH,
+            {
+                executionProviders: ["wasm"]
+            }
+        );
+
+        statusText.textContent =
+            "Status: Model berhasil dimuat.";
+
+        loadBtn.textContent = "Model Siap";
+
+        startBtn.disabled = false;
+
+    } catch (error) {
+
+        console.error(error);
+
+        statusText.textContent =
+            "Gagal memuat model: " + error.message;
+
+        loadBtn.disabled = false;
+
+    }
+
+}
+
+// ========================================
+// MENGAKTIFKAN KAMERA
+// ========================================
+
+async function startCamera() {
+
+    try {
+
+        if (!session) {
+            statusText.textContent =
+                "Muat model terlebih dahulu.";
+            return;
+        }
+
+        statusText.textContent =
+            "Status: Mengaktifkan kamera...";
+
+        cameraStream =
+            await navigator.mediaDevices.getUserMedia({
+
+                video: {
+                    facingMode: "environment",
+                    width: { ideal: 1280 },
+                    height: { ideal: 720 }
+                },
+
+                audio: false
+
+            });
+
+        video.srcObject = cameraStream;
+
+        await video.play();
+
+        canvas.width = video.videoWidth;
+
+        canvas.height = video.videoHeight;
+
+        detecting = true;
+
+        startBtn.disabled = true;
+
+        stopBtn.disabled = false;
+
+        statusText.textContent =
+            "Status: Kamera aktif, deteksi berjalan.";
+
+        detectLoop();
+
+    } catch (error) {
+
+        console.error(error);
+
+        statusText.textContent =
+            "Gagal mengaktifkan kamera: " + error.message;
+
+    }
+
+}
+
+// ========================================
+// PREPROCESSING GAMBAR
+// LETTERBOX 640 x 640
+// ========================================
+
+function preprocess() {
+
+    const width = video.videoWidth;
+
+    const height = video.videoHeight;
+
+    const scale = Math.min(
+        INPUT_SIZE / width,
+        INPUT_SIZE / height
+    );
+
+    const newWidth = Math.round(width * scale);
+
+    const newHeight = Math.round(height * scale);
+
+    const padX = (INPUT_SIZE - newWidth) / 2;
+
+    const padY = (INPUT_SIZE - newHeight) / 2;
+
+    inputCtx.fillStyle = "rgb(114,114,114)";
+
+    inputCtx.fillRect(
+        0, 0, INPUT_SIZE, INPUT_SIZE
+    );
+
+    inputCtx.drawImage(
+        video,
+        padX,
+        padY,
+        newWidth,
+        newHeight
+    );
+
+    const imageData = inputCtx.getImageData(
+        0, 0, INPUT_SIZE, INPUT_SIZE
+    );
+
+    const pixels = imageData.data;
+
+    const tensorData = new Float32Array(
+        3 * INPUT_SIZE * INPUT_SIZE
+    );
+
+    const planeSize = INPUT_SIZE * INPUT_SIZE;
+
+    for (let i = 0; i < planeSize; i++) {
+
+        const pixelIndex = i * 4;
+
+        tensorData[i] =
+            pixels[pixelIndex] / 255;
+
+        tensorData[planeSize + i] =
+            pixels[pixelIndex + 1] / 255;
+
+        tensorData[2 * planeSize + i] =
+            pixels[pixelIndex + 2] / 255;
+
+    }
+
+    return {
+
+        tensor: new ort.Tensor(
+            "float32",
+            tensorData,
+            [1, 3, INPUT_SIZE, INPUT_SIZE]
+        ),
+
+        scale: scale,
+
+        padX: padX,
+
+        padY: padY
+
+    };
+
+}
+
+// ========================================
+// MENGHITUNG IoU
+// ========================================
+
+function calculateIoU(a, b) {
+
+    const x1 = Math.max(a.x1, b.x1);
+
+    const y1 = Math.max(a.y1, b.y1);
+
+    const x2 = Math.min(a.x2, b.x2);
+
+    const y2 = Math.min(a.y2, b.y2);
+
+    const intersection =
+        Math.max(0, x2 - x1) *
+        Math.max(0, y2 - y1);
+
+    const areaA =
+        (a.x2 - a.x1) * (a.y2 - a.y1);
+
+    const areaB =
+        (b.x2 - b.x1) * (b.y2 - b.y1);
+
+    return intersection /
+        (areaA + areaB - intersection + 1e-6);
+
+}
+
+// ========================================
+// NON-MAXIMUM SUPPRESSION
+// ========================================
+
+function applyNMS(boxes) {
+
+    boxes.sort((a, b) => b.score - a.score);
+
+    const selected = [];
+
+    for (const box of boxes) {
+
+        let keep = true;
+
+        for (const selectedBox of selected) {
+
+            if (
+                box.classId === selectedBox.classId &&
+                calculateIoU(box, selectedBox) > IOU_THRESHOLD
+            ) {
+
+                keep = false;
+
+                break;
+
+            }
+
+        }
+
+        if (keep) {
+            selected.push(box);
+        }
+
+    }
+
+    return selected;
+
+}
+
+// ========================================
+// POSTPROCESSING OUTPUT YOLO
+// ========================================
+
+function postprocess(output, transform) {
+
+    const detections = [];
+
+    const data = output.data;
+
+    const numPredictions = 8400;
+
+    for (let i = 0; i < numPredictions; i++) {
+
+        let bestScore = 0;
+
+        let classId = -1;
+
+        for (let c = 0; c < 5; c++) {
+
+            const score =
+                data[(4 + c) * numPredictions + i];
+
+            if (score > bestScore) {
+
+                bestScore = score;
+
+                classId = c;
+
+            }
+
+        }
+
+        if (bestScore < CONFIDENCE_THRESHOLD) {
+            continue;
+        }
+
+        const centerX = data[i];
+
+        const centerY =
+            data[numPredictions + i];
+
+        const width =
+            data[2 * numPredictions + i];
+
+        const height =
+            data[3 * numPredictions + i];
+
+        let x1 = centerX - width / 2;
+
+        let y1 = centerY - height / 2;
+
+        let x2 = centerX + width / 2;
+
+        let y2 = centerY + height / 2;
+
+        x1 = (x1 - transform.padX) / transform.scale;
+
+        y1 = (y1 - transform.padY) / transform.scale;
+
+        x2 = (x2 - transform.padX) / transform.scale;
+
+        y2 = (y2 - transform.padY) / transform.scale;
+
+        x1 = Math.max(0, Math.min(canvas.width, x1));
+
+        y1 = Math.max(0, Math.min(canvas.height, y1));
+
+        x2 = Math.max(0, Math.min(canvas.width, x2));
+
+        y2 = Math.max(0, Math.min(canvas.height, y2));
+
+        if (x2 <= x1 || y2 <= y1) {
+            continue;
+        }
+
+        detections.push({
+
+            x1: x1,
+
+            y1: y1,
+
+            x2: x2,
+
+            y2: y2,
+
+            score: bestScore,
+
+            classId: classId
+
+        });
+
+    }
+
+    return applyNMS(detections);
+
+}
+
+// ========================================
+// MENGGAMBAR HASIL DETEKSI
+// ========================================
+
+function drawDetections(detections) {
+
+    ctx.clearRect(
+        0, 0, canvas.width, canvas.height
+    );
+
+    ctx.lineWidth = Math.max(
+        2, canvas.width / 300
+    );
+
+    ctx.font =
+        `${Math.max(14, canvas.width / 45)}px Arial`;
+
+    for (const detection of detections) {
+
+        const x = detection.x1;
+
+        const y = detection.y1;
+
+        const width = detection.x2 - detection.x1;
+
+        const height = detection.y2 - detection.y1;
+
+        const label =
+            CLASS_NAMES[detection.classId] +
+            " " +
+            (detection.score * 100).toFixed(1) +
+            "%";
+
+        ctx.strokeStyle = "#00ff00";
+
+        ctx.fillStyle = "#00ff00";
+
+        ctx.strokeRect(
+            x, y, width, height
+        );
+
+        const textWidth =
+            ctx.measureText(label).width;
+
+        const textHeight = 22;
+
+        const labelY = Math.max(
+            0, y - textHeight
+        );
+
+        ctx.fillRect(
+            x,
+            labelY,
+            textWidth + 10,
+            textHeight
+        );
+
+        ctx.fillStyle = "#000000";
+
+        ctx.fillText(
+            label,
+            x + 5,
+            labelY + 16
+        );
+
+    }
+
+    if (detections.length === 0) {
+
+        resultsDiv.textContent =
+            "Belum ada objek terdeteksi.";
+
+    } else {
+
+        resultsDiv.innerHTML =
+            detections.map(d => {
+
+                return `
+                    <div class="result-item">
+                        ${CLASS_NAMES[d.classId]}
+                        - ${(d.score * 100).toFixed(1)}%
+                    </div>
+                `;
+
+            }).join("");
+
+    }
+
+}
+
+// ========================================
+// DETEKSI REAL-TIME
+// ========================================
+
+async function detectLoop() {
+
+    if (!detecting || busy) {
+        return;
+    }
+
+    busy = true;
+
+    try {
+
+        const input = preprocess();
+
+        const feeds = {};
+
+        feeds[session.inputNames[0]] =
+            input.tensor;
+
+        const outputMap = await session.run(feeds);
+
+        const output =
+            outputMap[session.outputNames[0]];
+
+        const detections = postprocess(
+            output,
+            input
+        );
+
+        drawDetections(detections);
+
+        statusText.textContent =
+            "Status: Deteksi aktif | Objek: " +
+            detections.length;
+
+    } catch (error) {
+
+        console.error(error);
+
+        statusText.textContent =
+            "Kesalahan deteksi: " + error.message;
+
+    }
+
+    busy = false;
+
+    if (detecting) {
+
+        animationId =
+            requestAnimationFrame(detectLoop);
+
+    }
+
+}
+
+// ========================================
+// MENGHENTIKAN KAMERA
+// ========================================
+
+function stopCamera() {
+
+    detecting = false;
+
+    if (animationId !== null) {
+
+        cancelAnimationFrame(animationId);
+
+        animationId = null;
+
+    }
+
+    if (cameraStream) {
+
+        cameraStream.getTracks().forEach(track => {
+            track.stop();
+        });
+
+        cameraStream = null;
+
+    }
+
+    video.pause();
+
+    video.srcObject = null;
+
+    ctx.clearRect(
+        0, 0, canvas.width, canvas.height
+    );
+
+    resultsDiv.textContent =
+        "Belum ada objek terdeteksi.";
+
+    statusText.textContent =
+        "Status: Kamera dan deteksi dihentikan.";
+
+    startBtn.disabled = !session;
+
+    stopBtn.disabled = true;
+
+}
+
+</script>
+
+</body>
+</html>
